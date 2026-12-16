@@ -125,7 +125,7 @@
 
     // Normalmente la plantilla trae los años de experiencia; si no, se decide por el año del draft
     const hasExp = all.some(({ a }) => a.experience && "years" in a.experience);
-    const candidates = hasExp ? all.filter(({ a }) => a.experience.years === 0) : all;
+    const candidates = hasExp ? all.filter(({ a }) => a.experience?.years === 0) : all;
     const players = (await pool(candidates, 8, async ({ a, team }) => {
       const info = (await get(`${WEB}/athletes/${a.id}`))?.athlete || {};
       // El draft no siempre viene en la ficha; la API "core" de ESPN sí lo trae
