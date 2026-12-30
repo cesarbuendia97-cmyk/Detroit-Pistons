@@ -1,7 +1,7 @@
 // Uso: node sync.js            -> descarga de ESPN y regenera data.json (para GitHub) y artifact.html (para la página de Claude)
 //      node sync.js --offline  -> solo regenera artifact.html a partir de data.json y las fotos guardadas en headshots/
 const fs = require("fs"), path = require("path");
-const { buildData, buildRookies, photoUrl } = require("./espn.js");
+const { buildData, buildRookies, buildMinas, photoUrl } = require("./espn.js");
 const DIR = __dirname, f = (n) => path.join(DIR, n);
 const OFFLINE = process.argv.includes("--offline");
 
@@ -37,11 +37,23 @@ async function photoData(id) {
       console.error("AVISO rookies:", e.message, "(se mantienen los anteriores)");
       if (prev.rookies) data.rookies = prev.rookies;
     }
+    // Pequeñas minas: minas.json guarda tus vigilados y las medias 2K que conozcas (las de tu plantilla se añaden solas)
+    try {
+      const cfg = fs.existsSync(f("minas.json")) ? JSON.parse(fs.readFileSync(f("minas.json"), "utf8")) : {};
+      data.minas = await buildMinas(async (id) => photoUrl(id), {
+        exclude: roster.map((p) => p.id), vigilados: cfg.vigilados || [],
+        ratings2k: { ...Object.fromEntries(roster.map((p) => [p.id, p.ovr])), ...(cfg.ratings2k || {}) },
+      });
+      console.log("OK minas", data.minas.players.length, "candidatos de", data.minas.total, "jugadores");
+    } catch (e) {
+      console.error("AVISO minas:", e.message, "(se mantienen las anteriores)");
+      if (prev.minas) data.minas = prev.minas;
+    }
     fs.writeFileSync(f("data.json"), JSON.stringify(data));
     console.log("OK data.json", data.players.length, "jugadores");
   }
   // artifact.html: todo incrustado (Claude bloquea conexiones externas)
-  for (const p of [...data.players, ...(data.rookies?.players || [])]) p.photo = await photoData(p.id);
+  for (const p of [...data.players, ...(data.rookies?.players || []), ...(data.minas?.players || [])]) p.photo = await photoData(p.id);
   const tpl = fs.readFileSync(f("index.html"), "utf8")
     .replace(/<script src="espn\.js"><\/script>\n?/, "")
     .replace(/<script id="data" type="application\/json">[\s\S]*?<\/script>/, () =>
