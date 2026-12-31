@@ -188,11 +188,30 @@
       p.s.tpa >= 1 && (p.age ?? 0) <= 30 && !(p.r2k != null && p.r2k >= 74)
     ));
 
+    // Calendario de cada equipo, para saber si un jugador se está quedando fuera de la rotación
+    const sched = {};
+    await pool([...new Set(cand.map((p) => p.team.id).filter(Boolean))], 6, async (t) => {
+      const sc = await get(`${SITE}/teams/${t}/schedule?season=${season}&seasontype=2`);
+      sched[t] = (sc?.events || []).filter((e) => e.competitions?.[0]?.status?.type?.completed)
+        .map((e) => ({ id: String(e.id), date: e.date })).sort((a, b) => new Date(b.date) - new Date(a.date));
+    });
+
     // Últimos 10 partidos de cada candidato, para ver quién va a más
     await pool(cand, 8, async (p) => {
-      const rs = (await playerGames(p.id, season)).filter((g) => g.type === 2);
+      const [games, info] = await Promise.all([playerGames(p.id, season), get(`${WEB}/athletes/${p.id}`)]);
+      const rs = games.filter((g) => g.type === 2);
       const l = rs.slice(0, 10);
       p.last = rs[0] ? { date: rs[0].date, opp: rs[0].ev.opponent?.abbreviation, atVs: rs[0].ev.atVs } : null;
+      // Partidos de su equipo desde la última vez que jugó, y minutos por partido del equipo en los últimos 10 (sin jugar cuenta 0)
+      const tg = sched[p.team.id] || [];
+      if (tg.length) {
+        const i = rs[0] ? tg.findIndex((e) => e.id === String(rs[0].eventId)) : tg.length;
+        p.missed = i >= 0 ? i : tg.filter((e) => new Date(e.date) > new Date(rs[0].date)).length;
+        const last10 = new Set(tg.slice(0, 10).map((e) => e.id));
+        p.minT10 = +(rs.filter((g) => last10.has(String(g.eventId))).reduce((t, g) => t + num(g.s.MIN), 0) / Math.min(10, tg.length)).toFixed(1);
+      }
+      const inj = info?.athlete?.injuries?.[0];
+      if (inj) p.inj = { status: inj.status, type: inj.details?.type || "", ret: inj.details?.returnDate || null, note: inj.shortComment || "" };
       p.l10 = l.length ? { ...averages(l), tpmT: l.reduce((t, g) => t + (split(g.s["3PT"])[0] || 0), 0), tpaT: l.reduce((t, g) => t + (split(g.s["3PT"])[1] || 0), 0) } : null;
       p.photo = await photo(p.id);
       p.espn = `https://www.espn.com/nba/player/_/id/${p.id}`;
@@ -210,7 +229,7 @@
       return {
         t3, tpa36: s.minT ? (s.tpaT / s.minT) * 36 : 0,
         stl36: per36(s.stl, s.min), blk36: per36(s.blk, s.min),
-        dMin: l ? l.min - s.min : 0, d3: t3l - t3, dPts: l ? per36(l.pts, l.min) - per36(s.pts, s.min) : 0,
+        dMin: p.minT10 != null ? p.minT10 - s.min : l ? l.min - s.min : 0, d3: t3l - t3, dPts: l ? per36(l.pts, l.min) - per36(s.pts, s.min) : 0,
         young: -(p.age ?? 30),
       };
     });

@@ -137,6 +137,7 @@ table.tbl{border-collapse:collapse;width:100%;font-family:var(--f-num);font-size
 .tbl td small{font-size:.65rem;margin-left:3px}
 .watch{font:700 .55rem var(--f-ui);letter-spacing:.06em;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 50%,transparent);border-radius:4px;padding:1px 4px;margin-left:2px}
 .idle{font:500 .62rem var(--f-ui);color:var(--dim);margin-left:4px}
+.warn-tag{font:700 .55rem var(--f-ui);letter-spacing:.04em;color:var(--loss);border:1px solid color-mix(in srgb,var(--loss) 50%,transparent);border-radius:4px;padding:1px 4px;margin-left:4px;white-space:nowrap}
 .r2k{font-weight:700} .r2k.q{color:var(--dim);font-weight:500}
 footer{margin-top:22px;font-size:.75rem;color:var(--dim)}
 
@@ -197,7 +198,7 @@ footer{margin-top:22px;font-size:.75rem;color:var(--dim)}
   <div class="list" id="list" role="tabpanel"><div class="empty">Cargando el último partido de cada jugador…</div></div>
   <footer data-pane="squad">En la tabla, los jugadores sin partido en los últimos 30 días aparecen en gris. Datos de ESPN. Se actualizan una vez al día. Las fechas se muestran en tu hora local.</footer>
   <footer data-pane="rookies" hidden>Novatos de la temporada según las plantillas de ESPN. Pulsa una columna para ordenar. En «Último partido» salen primero los que jugaron la última noche; los que llevan más de 30 días sin jugar aparecen en gris. En «Promedios», los porcentajes se calculan con el total de tiros.</footer>
-  <footer data-pane="minas" hidden>Exteriores de hasta 30 años con al menos 5 partidos, 8 minutos y 1 triple intentado por partido, por debajo de 30 minutos y 14 puntos y que hayan jugado en las últimas 3 semanas, que es el perfil que suele estar por debajo de 74 de media. Se quitan tus jugadores y los que tengan 74 o más de media 2K apuntada en <code>minas.json</code>. <b>TIRO</b>: % de triples corregido por pocos intentos, más el volumen (triples intentados por 36 minutos). <b>DEF</b>: robos y, en menor medida, tapones por 36 minutos. <b>RACHA</b>: minutos, % de triples y anotación de los últimos 10 partidos frente a la temporada. <b>NOTA</b>: combina las tres, con un plus por juventud. Las notas van de 0 a 100 comparando entre candidatos. Las estadísticas de ESPN no miden toda la defensa exterior: tómalo como una lista para investigar, no como un veredicto. Pulsa el nombre para ver su ficha en 2kratings.</footer>
+  <footer data-pane="minas" hidden>Exteriores de hasta 30 años con al menos 5 partidos, 8 minutos y 1 triple intentado por partido, por debajo de 30 minutos y 14 puntos y que hayan jugado en las últimas 3 semanas, que es el perfil que suele estar por debajo de 74 de media. Se quitan tus jugadores y los que tengan 74 o más de media 2K apuntada en <code>minas.json</code>. <b>TIRO</b>: % de triples corregido por pocos intentos, más el volumen (triples intentados por 36 minutos). <b>DEF</b>: robos y, en menor medida, tapones por 36 minutos. <b>RACHA</b>: minutos, % de triples y anotación de los últimos 10 partidos frente a la temporada. <b>MIN L10</b> son los minutos por partido de su equipo en los últimos 10 (si no juega, cuenta 0). <b>BAJA/DUDA</b>: parte de lesiones de ESPN; <b>NO JUEGA</b>: no ha salido en los últimos partidos de su equipo sin estar lesionado. <b>NOTA</b>: combina las tres, con un plus por juventud. Las notas van de 0 a 100 comparando entre candidatos. Las estadísticas de ESPN no miden toda la defensa exterior: tómalo como una lista para investigar, no como un veredicto. Pulsa el nombre para ver su ficha en 2kratings.</footer>
 </div>
 
 <script id="data" type="application/json">null</script>
@@ -418,11 +419,12 @@ function mnVal(p, k){
   if (k==="team") return p.team?.abbr || "";
   if (k==="age") return p.age ?? 99;
   if (k==="r2k") return p.r2k ?? 999;
-  if (k==="minL") return p.l10?.min ?? -1;
+  if (k==="minL") return p.minT10 ?? p.l10?.min ?? -1;
   if (k==="tpL") return p.l10?.tpPct ?? -1;
   if (["tiro","def","racha","nota"].includes(k)) return p[k];
   return p.s?.[k] ?? -1;
 }
+const INJ_PART = {Knee:"rodilla",Ankle:"tobillo",Hamstring:"isquio",Back:"espalda",Foot:"pie",Hip:"cadera",Shoulder:"hombro",Wrist:"muñeca",Hand:"mano",Calf:"gemelo",Groin:"ingle",Illness:"enfermedad",Concussion:"conmoción",Achilles:"Aquiles",Thigh:"muslo",Finger:"dedo",Elbow:"codo",Toe:"dedo del pie",Quadriceps:"cuádriceps",Rest:"descanso",Head:"cabeza",Neck:"cuello",Leg:"pierna",Abdomen:"abdomen",Chest:"pecho",Personal:"motivos personales"};
 const bar = v => `<span class="sc" style="--v:${v}%;--c:var(${v>=75?"--win":v>=50?"--hl":"--dim"})"><i></i>${v}</span>`;
 const delta = (d, min, unit="") => Math.abs(d) < min ? "" : `<small class="${d>0?"up":"down"}">${d>0?"▲":"▼"}${Math.abs(d).toFixed(1)}${unit}</small>`;
 
@@ -436,12 +438,16 @@ function minasTable(){
   const rows = ps.map((p,i) => {
     const s = p.s, l = p.l10;
     const ph = p.photo ? `<img src="${p.photo}" alt="">` : '<span class="ini"></span>';
-    const idle = p.last && daysAgo(p.last.date) > 10 ? `<span class="idle">sin jugar ${daysAgo(p.last.date)} d</span>` : "";
+    const out = p.inj && /out|day|quest|doubt/i.test(p.inj.status);
+    const idle = out ? `<span class="warn-tag" title="${esc(p.inj.note)}">${/out/i.test(p.inj.status) ? "BAJA" : "DUDA"}${p.inj.type ? " · " + esc(INJ_PART[p.inj.type] || p.inj.type) : ""}</span>`
+      : p.missed >= 2 ? `<span class="warn-tag" title="No ha jugado los últimos ${p.missed} partidos de su equipo">NO JUEGA · ${p.missed} PART.</span>`
+      : p.last && daysAgo(p.last.date) > 10 ? `<span class="idle">sin jugar ${daysAgo(p.last.date)} d</span>` : "";
+    const mL = p.minT10 ?? l?.min;
     const name = `<td class="pl" style="--tier:var(${p.watch?"--warn":"--t-grey"})"><div class="in">${ph}<a href="${k2(p.name)}" target="_blank" rel="noopener" title="Ver en 2kratings">${esc(p.name)}</a>${p.watch?'<span class="watch">VIGILADO</span>':""}${idle}</div></td>`;
     return `<tr><td class="rk">${i+1}</td>${name}<td class="tm">${esc(p.team?.abbr)}</td><td class="tm">${esc(p.pos)}</td><td>${p.age ?? "–"}</td>
       <td class="r2k${p.r2k==null?" q":""}">${p.r2k ?? "?"}</td>
       <td class="nota">${bar(p.nota)}</td><td>${bar(p.tiro)}</td><td>${bar(p.def)}</td><td>${bar(p.racha)}</td>
-      <td>${s.gp}</td><td class="pts">${s.min}</td><td>${l ? l.min : "–"}${l ? delta(l.min - s.min, 1.5) : ""}</td><td>${s.pts}</td>
+      <td>${s.gp}</td><td class="pts">${s.min}</td><td>${mL ?? "–"}${mL != null ? delta(mL - s.min, 1.5) : ""}</td><td>${s.pts}</td>
       <td class="${s.tpm>=2?"hl":""}">${s.tpm}</td><td>${s.tpa}</td><td class="pct${s.tpP>=40?" hl":""}">${s.tpP.toFixed(1)}</td>
       <td class="pct">${l?.tpPct != null ? l.tpPct.toFixed(1) : "–"}${l?.tpPct != null ? delta(l.tpPct - s.tpP, 5) : ""}</td>
       <td class="${s.stl>=1.2?"hl":""}">${s.stl}</td><td>${s.blk}</td></tr>`;
@@ -454,7 +460,7 @@ function minasSummary(){
   if (!M?.players?.length) return "";
   const top = k => { const t = [...M.players].sort((a,b)=>b[k]-a[k])[0]; return `<b>${esc(surname(t.name))} ${t[k]}</b>`; };
   const rank = [...M.players].sort((a,b)=>b.nota-a.nota);
-  const watch = rank.map((p,i)=>({p,i})).filter(x=>x.p.watch).map(x=>`<div class="pill">Vigilado: <b>${esc(surname(x.p.name))}</b> puesto <b>${x.i+1}</b> · nota <b>${x.p.nota}</b></div>`).join("");
+  const watch = rank.map((p,i)=>({p,i})).filter(x=>x.p.watch).map(x=>`<div class="pill">Vigilado: <b>${esc(surname(x.p.name))}</b> puesto <b>${x.i+1}</b> · nota <b>${x.p.nota}</b>${x.p.missed>=2?` · <b class="down">no juega hace ${x.p.missed} partidos</b>`:""}</div>`).join("");
   const u = new Date(M.updated);
   return `<div class="pill">Candidatos: <b>${M.pool ?? M.players.length}</b> de <b>${M.total}</b> jugadores</div>` +
     `<div class="pill">Mejor tirador: ${top("tiro")}</div><div class="pill">Mejor defensor: ${top("def")}</div><div class="pill">Más en racha: ${top("racha")}</div>` +
