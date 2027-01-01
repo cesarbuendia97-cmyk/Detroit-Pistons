@@ -125,7 +125,7 @@
 
     // Normalmente la plantilla trae los años de experiencia; si no, se decide por el año del draft
     const hasExp = all.some(({ a }) => a.experience && "years" in a.experience);
-    const candidates = hasExp ? all.filter(({ a }) => a.experience.years === 0) : all;
+    const candidates = hasExp ? all.filter(({ a }) => a.experience?.years === 0) : all;
     const players = (await pool(candidates, 8, async ({ a, team }) => {
       const info = (await get(`${WEB}/athletes/${a.id}`))?.athlete || {};
       // El draft no siempre viene en la ficha; la API "core" de ESPN sí lo trae
@@ -147,7 +147,109 @@
     return { updated: now.toISOString(), season, players };
   }
 
+  // Percentil (0-100) de cada valor dentro de la lista
+  function pctRank(vals) {
+    const sorted = [...vals].sort((a, b) => a - b), n = vals.length;
+    return vals.map((v) => (n < 2 ? 50 : Math.round((sorted.filter((x) => x < v).length / (n - 1)) * 100)));
+  }
+
+  // Pequeñas minas: exteriores suplentes o jóvenes, con poco protagonismo todavía, que tiran bien de 3,
+  // defienden fuera y van a más. cfg: { exclude: [ids], vigilados: [ids], ratings2k: {id: media} }
+  async function buildMinas(photo, cfg = {}) {
+    const now = new Date();
+    const season = seasonOf(now);
+    const d = await get(`${WEB}/statistics/byathlete?isqualified=false&limit=1000&season=${season}&seasontype=2`);
+    if (!d?.athletes?.length) throw new Error("ESPN no devolvió estadísticas de la liga");
+    const names = {};
+    for (const c of d.categories || []) names[c.name] = c.names;
+    const st = (x, cat, k) => { const c = x.categories.find((c) => c.name === cat); return c ? num(c.totals[names[cat].indexOf(k)]) : 0; };
+    const exclude = new Set(cfg.exclude || []), watch = new Set(cfg.vigilados || []), r2k = cfg.ratings2k || {};
+
+    const base = d.athletes.map((x) => {
+      const a = x.athlete;
+      return {
+        id: String(a.id), name: a.displayName, pos: a.position?.abbreviation || "", age: a.age ?? null,
+        team: { id: String(a.teamId || ""), abbr: a.teamShortName || "" },
+        r2k: r2k[a.id] ?? null, watch: watch.has(String(a.id)),
+        s: {
+          gp: st(x, "general", "gamesPlayed"), min: st(x, "general", "avgMinutes"), minT: st(x, "general", "minutes"),
+          pts: st(x, "offensive", "avgPoints"), ast: st(x, "offensive", "avgAssists"), reb: st(x, "general", "avgRebounds"),
+          tpm: st(x, "offensive", "avgThreePointFieldGoalsMade"), tpa: st(x, "offensive", "avgThreePointFieldGoalsAttempted"),
+          tpP: st(x, "offensive", "threePointFieldGoalPct"),
+          tpmT: st(x, "offensive", "threePointFieldGoalsMade"), tpaT: st(x, "offensive", "threePointFieldGoalsAttempted"),
+          stl: st(x, "defensive", "avgSteals"), blk: st(x, "defensive", "avgBlocks"),
+        },
+      };
+    });
+    // Exteriores (no pívots) de hasta 30 años que tiran de 3, con minutos de verdad pero sin ser todavía
+    // titulares estrella: es el perfil que suele estar por debajo de 74 de media y puede subir en la actualización
+    let cand = base.filter((p) => p.watch || (
+      !exclude.has(p.id) && !/^C/.test(p.pos) && p.s.gp >= 5 && p.s.min >= 8 && p.s.min < 30 && p.s.pts < 14 &&
+      p.s.tpa >= 1 && (p.age ?? 0) <= 30 && !(p.r2k != null && p.r2k >= 74)
+    ));
+
+    // Calendario de cada equipo, para saber si un jugador se está quedando fuera de la rotación
+    const sched = {};
+    await pool([...new Set(cand.map((p) => p.team.id).filter(Boolean))], 6, async (t) => {
+      const sc = await get(`${SITE}/teams/${t}/schedule?season=${season}&seasontype=2`);
+      sched[t] = (sc?.events || []).filter((e) => e.competitions?.[0]?.status?.type?.completed)
+        .map((e) => ({ id: String(e.id), date: e.date })).sort((a, b) => new Date(b.date) - new Date(a.date));
+    });
+
+    // Últimos 10 partidos de cada candidato, para ver quién va a más
+    await pool(cand, 8, async (p) => {
+      const [games, info] = await Promise.all([playerGames(p.id, season), get(`${WEB}/athletes/${p.id}`)]);
+      const rs = games.filter((g) => g.type === 2);
+      const l = rs.slice(0, 10);
+      p.last = rs[0] ? { date: rs[0].date, opp: rs[0].ev.opponent?.abbreviation, atVs: rs[0].ev.atVs } : null;
+      // Partidos de su equipo desde la última vez que jugó, y minutos por partido del equipo en los últimos 10 (sin jugar cuenta 0)
+      const tg = sched[p.team.id] || [];
+      if (tg.length) {
+        const i = rs[0] ? tg.findIndex((e) => e.id === String(rs[0].eventId)) : tg.length;
+        p.missed = i >= 0 ? i : tg.filter((e) => new Date(e.date) > new Date(rs[0].date)).length;
+        const last10 = new Set(tg.slice(0, 10).map((e) => e.id));
+        p.minT10 = +(rs.filter((g) => last10.has(String(g.eventId))).reduce((t, g) => t + num(g.s.MIN), 0) / Math.min(10, tg.length)).toFixed(1);
+      }
+      const inj = info?.athlete?.injuries?.[0];
+      if (inj) p.inj = { status: inj.status, type: inj.details?.type || "", ret: inj.details?.returnDate || null, note: inj.shortComment || "" };
+      p.l10 = l.length ? { ...averages(l), tpmT: l.reduce((t, g) => t + (split(g.s["3PT"])[0] || 0), 0), tpaT: l.reduce((t, g) => t + (split(g.s["3PT"])[1] || 0), 0) } : null;
+      p.photo = await photo(p.id);
+      p.espn = `https://www.espn.com/nba/player/_/id/${p.id}`;
+    });
+
+    // Fuera los que llevan más de 3 semanas sin jugar (lesionados o fuera de la rotación), salvo tus vigilados
+    cand = cand.filter((p) => p.watch || (p.last && (now - new Date(p.last.date)) / 864e5 <= 21));
+
+    // Notas 0-100 por percentil dentro de los candidatos
+    const shrink = (m, a, k) => (m + 0.36 * k) / (a + k);  // % de triples corregido por pocos intentos
+    const per36 = (v, min) => (min ? (v / min) * 36 : 0);
+    const f = cand.map((p) => {
+      const s = p.s, l = p.l10;
+      const t3 = shrink(s.tpmT, s.tpaT, 30), t3l = l ? shrink(l.tpmT, l.tpaT, 15) : t3;
+      return {
+        t3, tpa36: s.minT ? (s.tpaT / s.minT) * 36 : 0,
+        stl36: per36(s.stl, s.min), blk36: per36(s.blk, s.min),
+        dMin: p.minT10 != null ? p.minT10 - s.min : l ? l.min - s.min : 0, d3: t3l - t3, dPts: l ? per36(l.pts, l.min) - per36(s.pts, s.min) : 0,
+        young: -(p.age ?? 30),
+      };
+    });
+    const P = (k) => pctRank(f.map((x) => x[k]));
+    const [t3, tpa, stl, blk, dMin, d3, dPts, young] = ["t3", "tpa36", "stl36", "blk36", "dMin", "d3", "dPts", "young"].map(P);
+    cand.forEach((p, i) => {
+      p.tiro = Math.round(0.6 * t3[i] + 0.4 * tpa[i]);
+      p.def = Math.round(0.75 * stl[i] + 0.25 * blk[i]);
+      p.racha = Math.round(0.5 * dMin[i] + 0.25 * d3[i] + 0.25 * dPts[i]);
+      p.nota = Math.round(0.36 * p.tiro + 0.32 * p.def + 0.2 * p.racha + 0.12 * young[i]);
+      p.t3adj = +(f[i].t3 * 100).toFixed(1);
+      delete p.s.minT;
+    });
+    cand.sort((a, b) => b.nota - a.nota);
+    // Los 80 mejores más tus vigilados, para que la página no pese demasiado
+    const players = cand.filter((p, i) => i < 80 || p.watch);
+    return { updated: now.toISOString(), season, total: base.length, pool: cand.length, players };
+  }
+
   const photoUrl = (id) => `https://a.espncdn.com/combiner/i?img=/i/headshots/nba/players/full/${id}.png&w=144&h=105`;
-  root.ESPN = { buildData, buildRookies, photoUrl };
+  root.ESPN = { buildData, buildRookies, buildMinas, photoUrl };
   if (typeof module !== "undefined") module.exports = root.ESPN;
 })(typeof window !== "undefined" ? window : globalThis);
